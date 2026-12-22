@@ -9,7 +9,7 @@ Independent, dual-engine verified analytics settling the CFO vs. Growth debate o
 ## Key Links
 
 - **Executive PDF Report (Page 1 = Standalone 1-Page CFO Memo):** [`report/Zippto_Night_Owl_Report.pdf`](report/Zippto_Night_Owl_Report.pdf)
-- **Live Interactive Dashboard Source:** [`app.py`](app.py) (Streamlit + Plotly + Read-Only DuckDB "Ask the Data" tab; ready for one-click Streamlit Community Cloud deployment)
+- **Live Interactive Dashboard Source:** [`app.py`](app.py) (6-tab Streamlit + Plotly dashboard with read-only DuckDB "Ask the Data" tab)
 - **Dual-Engine Pipelines:** [`sql/01_clean_pipeline.sql`](sql/01_clean_pipeline.sql) · [`sql/02_12_questions.sql`](sql/02_12_questions.sql) · [`src/pipeline.py`](src/pipeline.py) · [`src/analysis.py`](src/analysis.py)
 - **Verification Suite:** [`tests/verify_benchmarks.py`](tests/verify_benchmarks.py) (`300 PASSED | 0 FAILED`)
 
@@ -28,11 +28,11 @@ Independent, dual-engine verified analytics settling the CFO vs. Growth debate o
 
 ## Visual Highlights
 
-| Unit Economics Waterfall | City Viability & Break-Even |
+| Unit Economics Waterfall (Exact 2-Decimal Build-Up) | City Viability & 4→2 Consolidation Break-Even |
 | :---: | :---: |
-| ![Margin Waterfall](outputs/charts/01_margin_waterfall.png) | ![City Breakeven](outputs/charts/02_city_breakeven.png) |
-| **Weekly Novelty Decay (Wk 9–16)** | **Bonus #1 DiD & Bonus #2 Forecast** |
-| ![Novelty Decay](outputs/charts/03_novelty_decay.png) | ![DiD and Forecast](outputs/charts/04_bonus_did_forecast.png) |
+| ![Margin Waterfall](https://raw.githubusercontent.com/PravarP11/zippto-night-owl/33d165b/outputs/charts/01_margin_waterfall.png) | ![City Breakeven](https://raw.githubusercontent.com/PravarP11/zippto-night-owl/33d165b/outputs/charts/02_city_breakeven.png) |
+| **Novelty Decay: Lift % & Underlying Arm Convergence (Wk 9–16)** | **Bonus #1 DiD (±95% CIs) & Bonus #2 Forecast (Wk 9–20)** |
+| ![Novelty Decay](https://raw.githubusercontent.com/PravarP11/zippto-night-owl/33d165b/outputs/charts/03_novelty_decay.png) | ![DiD and Forecast](https://raw.githubusercontent.com/PravarP11/zippto-night-owl/33d165b/outputs/charts/04_bonus_did_forecast.png) |
 
 ---
 
@@ -82,7 +82,9 @@ zippto-night-owl/
 │   └── charts/                       # 4 high-DPI (300 DPI) executive PNG charts
 ├── report/
 │   └── Zippto_Night_Owl_Report.pdf   # Executive report (M1–M7 + Bonus #1 & #2)
-├── app.py                            # M5 + Bonus #3 Streamlit dashboard ("Ask the Data" tab)
+├── .streamlit/
+│   └── config.toml                   # Locked light executive theme
+├── app.py                            # M5 + Bonus #3 6-tab Streamlit dashboard ("Ask the Data" tab)
 └── requirements.txt
 ```
 
@@ -113,10 +115,3 @@ python src/build_report.py
 # 4. Launch the interactive Streamlit dashboard locally (works without API keys)
 streamlit run app.py
 ```
-
-### Deploy `app.py` to Streamlit Community Cloud
-
-1. Visit <https://share.streamlit.io> and sign in with GitHub (`PravarP11`).
-2. Click **Create app** → choose repository **`PravarP11/zippto-night-owl`**, branch **`main`**, main file path **`app.py`**.
-3. Click **Deploy** — the app boots directly from `data/cleaned_post.parquet` (~8.5 MB) with zero login required and works in incognito.
-4. *(Optional)* In **Settings → Secrets**, add `GEMINI_API_KEY = "..."` to upgrade the **Ask the Data** tab from the built-in local keyword→SQL fallback to Gemini NL→SQL.
