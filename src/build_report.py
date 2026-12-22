@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib.font_manager as fm
+from PIL import Image as PILImage
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 from reportlab.lib.pagesizes import A4
@@ -152,6 +153,20 @@ def _inline_code(text: str) -> str:
 
 def Paragraph(text: str, style: ParagraphStyle, *args: Any, **kwargs: Any) -> _RLParagraph:
     return _RLParagraph(_inline_code(str(text)), style, *args, **kwargs)
+
+
+def _chart_img(filename: str, max_w: float = CONTENT_W, max_h: float | None = None) -> Image:
+    path = CHARTS_DIR / filename
+    with PILImage.open(path) as im:
+        pw, ph = im.size
+    w = max_w
+    h = w * (ph / pw)
+    if max_h is not None and h > max_h:
+        h = max_h
+        w = h * (pw / ph)
+    img = Image(str(path), width=w, height=h)
+    img.hAlign = "CENTER"
+    return img
 
 
 def _page_footer(canvas, doc) -> None:
@@ -576,8 +591,8 @@ def build_pdf(metrics: dict[str, Any], out_pdf: Path = OUT_PDF) -> Path:
         "Full margin build-up from GMV to Contribution Margin (and cash-refund sensitivity) across Day vs. Night, hour bands, individual night hours (00–03), and experiment arms.",
         s,
     ))
-    story.append(Image(str(CHARTS_DIR / "01_margin_waterfall.png"), width=CONTENT_W, height=CONTENT_W * (4.9 / 13.5)))
-    story.append(Paragraph("Figure 1: Post-launch per-order contribution margin waterfall (Day vs Night Control vs Night Free Delivery). Amber diamonds show cash-refund sensitivity.", s["caption"]))
+    story.append(_chart_img("01_margin_waterfall.png", max_w=CONTENT_W, max_h=72 * mm))
+    story.append(Paragraph("Figure 1: Exact 2-decimal contribution margin waterfall (positive totals = Navy, negative totals = Red). Amber diamonds show full cash-refund sensitivity.", s["caption"]))
     story.append(Spacer(1, 5))
 
     def _margin_table(rows_data: list[tuple[str, dict[str, Any]]], label_hdr: str) -> Table:
@@ -675,8 +690,8 @@ def build_pdf(metrics: dict[str, Any], out_pdf: Path = OUT_PDF) -> Path:
         "Store-night order density explains 100% of city-level CM divergence: Bengaluru & Mumbai clear break-even at ₹25, while Gurugram & Hyderabad require consolidation.",
         s,
     ))
-    story.append(Image(str(CHARTS_DIR / "02_city_breakeven.png"), width=CONTENT_W, height=CONTENT_W * (4.9 / 12.6)))
-    story.append(Paragraph("Figure 2: Store-night density vs break-even thresholds (left) and City × Experiment Group full CM/order (right).", s["caption"]))
+    story.append(_chart_img("02_city_breakeven.png", max_w=CONTENT_W, max_h=76 * mm))
+    story.append(Paragraph("Figure 2: Store-night density (actual 4 vs consolidated 2 stores) vs break-even thresholds (left) and City × Experiment Group CM/order + 8-wk net loss (right).", s["caption"]))
     story.append(Spacer(1, 5))
 
     be_box = Table(
@@ -869,8 +884,8 @@ def build_pdf(metrics: dict[str, Any], out_pdf: Path = OUT_PDF) -> Path:
     story.append(_std_table(m4_rows, [CONTENT_W * f for f in [0.245, 0.095, 0.095, 0.145, 0.165, 0.085, 0.17]], pad_v=2.6, pad_h=2.8))
     story.append(Spacer(1, 5))
 
-    story.append(Image(str(CHARTS_DIR / "03_novelty_decay.png"), width=CONTENT_W, height=CONTENT_W * (4.7 / 10.8)))
-    story.append(Paragraph("Figure 3: Weekly Free Delivery lift decays monotonically to statistical insignificance in Weeks 15–16.", s["caption"]))
+    story.append(_chart_img("03_novelty_decay.png", max_w=CONTENT_W, max_h=96 * mm))
+    story.append(Paragraph("Figure 3: Top — Weekly Free Delivery lift decays to zero (Wk 15–16 NS). Bottom — Raw assigned-user rates confirm Free Delivery converged onto steady Control.", s["caption"]))
     story.append(Spacer(1, 4))
 
     wk_rows = [[
@@ -900,8 +915,8 @@ def build_pdf(metrics: dict[str, Any], out_pdf: Path = OUT_PDF) -> Path:
         "Bonus #1 separates selection from causality; Bonus #2 projects post-novelty steady-state demand; M7 documents concrete verification checks and failure traps.",
         s,
     ))
-    story.append(Image(str(CHARTS_DIR / "04_bonus_did_forecast.png"), width=CONTENT_W, height=CONTENT_W * (4.9 / 13.2)))
-    story.append(Paragraph("Figure 4: Left — Bonus #1 DiD daytime spillover test. Right — Bonus #2 Wk 17–20 night demand forecast with 95% PI and post-subsidy scenario.", s["caption"]))
+    story.append(_chart_img("04_bonus_did_forecast.png", max_w=CONTENT_W, max_h=72 * mm))
+    story.append(Paragraph("Figure 4: Left — Bonus #1 DiD with exact ±95% error bars confirming zero daytime halo. Right — Bonus #2 Wk 17–20 demand forecast (all weeks labeled).", s["caption"]))
     story.append(Spacer(1, 5))
 
     # Bonus #1 & #2 side-by-side tables

@@ -468,6 +468,14 @@ def compute_experiment_and_bonuses(py_res: dict[str, Any]) -> dict[str, Any]:
     # Bonus #1: DiD (Night Buyers vs Day-Only Users, Post - Pre day orders)
     nb = u.loc[u["is_night_buyer"]]
     do = u.loc[~u["is_night_buyer"]]
+    z95_b1 = float(stats.norm.ppf(0.975))
+
+    def _grp_ci(s: pd.Series) -> dict[str, float]:
+        arr = s.to_numpy(dtype=float)
+        m = float(np.mean(arr))
+        se = float(np.std(arr, ddof=1) / np.sqrt(len(arr)))
+        return {"mean": m, "se": se, "ci_low": m - z95_b1 * se, "ci_high": m + z95_b1 * se}
+
     bonus1_did = {
         "n_night_buyers": int(len(nb)),
         "n_non_night_users": int(len(do)),
@@ -475,6 +483,12 @@ def compute_experiment_and_bonuses(py_res: dict[str, Any]) -> dict[str, Any]:
         "did_pre_day_orders": _welch_test(nb["pre_orders"], do["pre_orders"]),
         "did_post_day_orders": _welch_test(nb["post_day_orders"], do["post_day_orders"]),
         "did_post_minus_pre": _welch_test(nb["diff_day_orders"], do["diff_day_orders"]),
+        "group_means_ci": {
+            "nb_pre": _grp_ci(nb["pre_orders"]),
+            "nb_post": _grp_ci(nb["post_day_orders"]),
+            "do_pre": _grp_ci(do["pre_orders"]),
+            "do_post": _grp_ci(do["post_day_orders"]),
+        },
     }
 
     # Bonus #2: 4-week Night Demand Forecast (Wk 17-20) from steady-state Wk 11-16 DOW seasonality
@@ -595,15 +609,15 @@ def generate_charts(metrics: dict[str, Any]) -> list[Path]:
     b1 = metrics["bonus1_did"]
     b2 = metrics["bonus2_forecast"]
 
-    # 1. Margin Waterfall (Day vs Night Control vs Night Free Delivery)
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.9), sharey=True)
+    # 1. Margin Waterfall (Day vs Night Control vs Night Free Delivery) — exact 2-decimal math & accurate color semantics
+    fig, axes = plt.subplots(1, 3, figsize=(13.8, 5.2), sharey=True)
     panels = [
-        ("Day Orders\n(06:00–24:00 IST)", ue["day_summary"], NAVY),
-        ("Night — Control\n(₹25 Delivery Fee)", ue["by_experiment"]["control"], TEAL),
-        ("Night — Free Delivery\n(₹0 Delivery Fee)", ue["by_experiment"]["free_delivery"], CORAL),
+        (f"Day Orders (06:00–24:00)\nn = {ue['day_summary']['orders']:,}", ue["day_summary"]),
+        (f"Night — Control (₹25 Fee)\nn = {ue['by_experiment']['control']['orders']:,}", ue["by_experiment"]["control"]),
+        (f"Night — Free Delivery (₹0 Fee)\nn = {ue['by_experiment']['free_delivery']['orders']:,}", ue["by_experiment"]["free_delivery"]),
     ]
     labels = ["Goods\nMargin\n(22%)", "Delivery\nFee", "Rider\nCost", "Pack-\naging", "Night\nStore\nFixed", "Full CM\n/ Order"]
-    for ax, (title, s, end_color) in zip(axes, panels):
+    for ax, (title, s) in zip(axes, panels):
         _style_ax(ax)
         vals = [
             s["goods_margin_per_order"],
@@ -613,76 +627,88 @@ def generate_charts(metrics: dict[str, Any]) -> list[Path]:
             -s["night_store_cost_per_order"],
             s["full_cm_per_order"],
         ]
-        bottoms = []
+        bottoms, heights, colors_bar = [], [], []
         running = 0.0
-        colors = []
         for i, v in enumerate(vals):
             if i < 5:
                 bottoms.append(running if v >= 0 else running + v)
+                heights.append(abs(v))
                 running += v
-                colors.append(TEAL if v > 0 else ("#CBD5E1" if v == 0 else "#EF4444"))
+                colors_bar.append(TEAL if v > 0 else ("#94A3B8" if abs(v) < 1e-6 else "#EF4444"))
             else:
                 bottoms.append(0.0 if v >= 0 else v)
-                colors.append(end_color)
-        heights = [abs(v) for v in vals]
-        x = np.arange(len(labels))
-        bars = ax.bar(x, heights, bottom=bottoms, color=colors, width=0.64, edgecolor="white", linewidth=0.8, zorder=3)
-        ax.axhline(0, color="#334155", linewidth=0.9, zorder=2)
+                heights.append(abs(v))
+                # Accurate sign semantics: positive total = Navy, negative total = Crimson (never teal!)
+                colors_bar.append(NAVY if v >= 0 else CORAL)
 
-        # Connector lines
+        x = np.arange(len(labels))
+        ax.bar(x, heights, bottom=bottoms, color=colors_bar, width=0.62, edgecolor="white", linewidth=0.9, zorder=3)
+        ax.axhline(0, color="#334155", linewidth=1.0, zorder=2)
+
+        # Draw crisp tick bars for zero-value steps so the step never looks "missing"
         cum = 0.0
-        for i in range(4):
-            cum += vals[i]
-            ax.plot([i + 0.32, i + 0.68], [cum, cum], color="#94A3B8", linewidth=0.8, linestyle="--", zorder=2)
+        for i in range(5):
+            if abs(vals[i]) < 1e-6:
+                ax.plot([i - 0.25, i + 0.25], [cum, cum], color="#94A3B8", linewidth=2.4, zorder=4)
+                ax.text(i, cum + 5.0 if i == 4 else cum + 5.0, "₹0.00", ha="center", va="bottom", fontsize=7.0, color=SLATE, fontweight="bold")
+            if i < 4:
+                cum += vals[i]
+                ax.plot([i + 0.31, i + 0.69], [cum, cum], color="#94A3B8", linewidth=0.9, linestyle="--", zorder=2)
+            else:
+                cum += vals[i]
+                ax.plot([i + 0.31, i + 0.69], [cum, cum], color="#64748B", linewidth=0.9, linestyle="--", zorder=2)
+
+        # Annotate Variable CM dashed marker on Night panels
+        if s["night_store_cost_per_order"] > 0:
+            vcm = s["variable_cm_per_order"]
+            ax.plot([3.32, 4.68], [vcm, vcm], color=NAVY, linewidth=1.0, linestyle=":", zorder=4)
+            ax.text(3.98, vcm + 3.5, f"Var CM:\n₹{vcm:.2f}", ha="center", va="bottom", fontsize=6.2, color=NAVY, fontweight="bold")
 
         for i, (b, h, v) in enumerate(zip(bottoms, heights, vals)):
-            if abs(v) < 0.01:
-                ax.text(i, 4, "₹0", ha="center", va="bottom", fontsize=7.5, color=SLATE, fontweight="bold")
-            elif i == 5:
+            if abs(v) < 1e-6:
+                continue
+            if i == 5:
                 if v >= 0:
-                    ax.text(i, b + h + 4.5, f"+₹{v:.2f}", ha="center", va="bottom", fontsize=7.8, color=NAVY, fontweight="bold")
+                    ax.text(i, b + h + 5.0, f"+₹{v:.2f}", ha="center", va="bottom", fontsize=7.9, color=NAVY, fontweight="bold")
                 else:
-                    ax.text(i, 5.0, f"-₹{abs(v):.2f}", ha="center", va="bottom", fontsize=7.8, color="#991B1B", fontweight="bold")
-            elif v >= 0:
-                ax.text(i, b + h + 3.5, f"+₹{v:.1f}", ha="center", va="bottom", fontsize=7.5, color="#0F172A", fontweight="bold")
+                    ax.text(i, 5.0, f"-₹{abs(v):.2f}", ha="center", va="bottom", fontsize=7.9, color="#991B1B", fontweight="bold")
+            elif v > 0:
+                ax.text(i, b + h + 4.0, f"+₹{v:.2f}", ha="center", va="bottom", fontsize=6.7, color="#0F172A", fontweight="bold")
             else:
-                ax.text(i, b - 4.0, f"-₹{abs(v):.1f}", ha="center", va="top", fontsize=7.5, color="#0F172A", fontweight="bold")
+                ax.text(i, b - 4.5, f"-₹{abs(v):.2f}", ha="center", va="top", fontsize=6.7, color="#0F172A", fontweight="bold")
 
-        # Cash-refund sensitivity diamond placed with clear non-overlapping callout
         ref_val = s["cm_after_cash_refund_per_order"]
-        ax.scatter([5], [ref_val], marker="D", s=44, color=AMBER, edgecolor="white", linewidth=0.8, zorder=5, label="CM incl. full cash refund" if ax is axes[0] else None)
-        if s["full_cm_per_order"] >= 0:
-            xytext = (3.85, ref_val - 34)
-        else:
-            xytext = (4.15, ref_val - 32)
+        ax.scatter([5], [ref_val], marker="D", s=46, color=AMBER, edgecolor="white", linewidth=0.9, zorder=5, label="CM incl. full cash refund" if ax is axes[0] else None)
+        xytext = (3.72, ref_val - 34) if s["full_cm_per_order"] >= 0 else (4.0, ref_val - 33)
         ax.annotate(
             f"Incl. refund:\n₹{ref_val:+.2f}",
             xy=(5, ref_val),
             xytext=xytext,
-            fontsize=6.9,
+            fontsize=6.8,
             color="#92400E",
             fontweight="bold",
             ha="center",
-            bbox={"boxstyle": "round,pad=0.22", "facecolor": "#FFFBEB", "edgecolor": AMBER, "linewidth": 0.7},
-            arrowprops={"arrowstyle": "->", "color": AMBER, "lw": 0.85, "shrinkA": 2, "shrinkB": 3},
+            bbox={"boxstyle": "round,pad=0.22", "facecolor": "#FFFBEB", "edgecolor": AMBER, "linewidth": 0.75},
+            arrowprops={"arrowstyle": "->", "color": AMBER, "lw": 0.9, "shrinkA": 2, "shrinkB": 3},
             zorder=6,
         )
         ax.set_xticks(x)
-        ax.set_xticklabels(labels, fontsize=7.8)
-        ax.set_title(title, pad=10, color=NAVY)
+        ax.set_xticklabels(labels, fontsize=7.6)
+        ax.set_title(title, pad=10, color=NAVY, fontsize=10.5)
         ax.set_ylim(-102, 178)
+
     axes[0].set_ylabel("INR per Delivered Order (₹)", fontsize=9.5, color="#334155")
-    axes[0].legend(loc="upper right", fontsize=7.5, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
-    fig.suptitle("Unit Economics Waterfall: Night Orders Burn Cash Under Free Delivery (Post-Launch, Wk 9–16)", fontsize=12.5, fontweight="bold", color=NAVY, y=0.98)
-    fig.text(0.5, 0.01, "Source: Cleaned post-launch delivered orders (n = 173,726: 144,383 Day | 13,589 Night Control | 15,754 Night Free Delivery). Cost sheet: 22% goods margin, ₹7 packaging, ₹2,300/store-night.", ha="center", fontsize=7.8, color=SLATE)
-    fig.tight_layout(rect=[0, 0.035, 1, 0.93])
+    axes[0].legend(loc="upper right", fontsize=7.6, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
+    fig.suptitle("Unit Economics Waterfall: Exact Per-Order Margin Build-Up (Post-Launch, Wk 9–16)", fontsize=12.6, fontweight="bold", color=NAVY, y=0.98)
+    fig.text(0.5, 0.012, "Source: Cleaned post-launch delivered orders (n = 173,726). Exact 2-decimal build-up sums to Full CM/Order (positive totals = Navy, negative totals = Red). Amber diamond deducts 100% of refunded GMV.", ha="center", fontsize=7.6, color=SLATE)
+    fig.tight_layout(rect=[0, 0.038, 1, 0.93])
     p1 = CHARTS_DIR / "01_margin_waterfall.png"
     fig.savefig(p1, dpi=300)
     plt.close(fig)
     saved.append(p1)
 
-    # 2. City Store-Night Density vs Break-Even & CM/Order
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.6, 4.9), gridspec_kw={"width_ratios": [1.0, 1.15]})
+    # 2. City Store-Night Density vs Break-Even (incl. 2-store consolidation bars) & CM/Order
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.1), gridspec_kw={"width_ratios": [1.08, 1.15]})
     _style_ax(ax1)
     _style_ax(ax2)
 
@@ -690,127 +716,166 @@ def generate_charts(metrics: dict[str, Any]) -> list[Path]:
     densities = [r["orders_per_store_night"] for r in ue["by_city"]]
     be_ctrl = ue["breakeven"]["breakeven_orders_ctrl"]
     be_fd = ue["breakeven"]["breakeven_orders_fd"]
+    pp_map = ue["policy_impact"]["post_policy_8w_by_city"]
 
+    xc = np.arange(len(cities))
     d_colors = [TEAL if d >= be_ctrl else CORAL for d in densities]
-    bars1 = ax1.bar(cities, densities, color=d_colors, width=0.56, zorder=3)
+    bars1 = ax1.bar(xc - 0.16, densities, color=d_colors, width=0.34, zorder=3, label="Actual (4 night stores/city)")
+    proj_vals = [pp_map[c]["orders_per_store_night"] for c in cities]
+    proj_colors = ["#94A3B8" if c in ("Bengaluru", "Mumbai") else "#14B8A6" for c in cities]
+    proj_alphas = [0.45 if c in ("Bengaluru", "Mumbai") else 0.72 for c in cities]
+    for i, (pv, pc, pa) in enumerate(zip(proj_vals, proj_colors, proj_alphas)):
+        hatch = "///" if cities[i] in ("Gurugram", "Hyderabad") else ""
+        lbl = (
+            "Steady-state Wk 11–16 (4 stores)"
+            if i == 0
+            else ("Post-consolidation Wk 11–16 (2 stores)" if i == 2 else None)
+        )
+        ax1.bar(
+            xc[i] + 0.18, pv, width=0.30, color=pc, alpha=pa, edgecolor=TEAL if cities[i] in ("Gurugram", "Hyderabad") else "#64748B",
+            linewidth=1.0, hatch=hatch, zorder=3,
+            label=lbl,
+        )
+        ax1.text(xc[i] + 0.18, pv + 1.0, f"{pv:.1f}", ha="center", va="bottom", fontsize=7.6, color=TEAL if cities[i] in ("Gurugram", "Hyderabad") else SLATE, fontweight="bold")
+    for i, d in enumerate(densities):
+        ax1.text(xc[i] - 0.16, d + 1.0, f"{d:.1f}", ha="center", va="bottom", fontsize=8.1, fontweight="bold", color=NAVY)
+
     ax1.axhline(be_ctrl, color=AMBER, linestyle="--", linewidth=1.6, zorder=4, label=f"Break-even at ₹25 fee ({be_ctrl:.1f} ord/night)")
     ax1.axhline(be_fd, color="#7C3AED", linestyle=":", linewidth=1.5, zorder=4, label=f"Break-even at ₹0 fee ({be_fd:.1f} ord/night)")
-    for b, d in zip(bars1, densities):
-        ax1.text(b.get_x() + b.get_width() / 2, d + 1.2, f"{d:.1f}", ha="center", va="bottom", fontsize=9, fontweight="bold", color=NAVY)
-    ax1.set_ylim(0, 72)
+    ax1.set_xticks(xc)
+    ax1.set_xticklabels(cities, fontsize=9)
+    ax1.set_ylim(0, 82)
     ax1.set_ylabel("Night Orders per Store-Night", fontsize=9.5, color="#334155")
-    ax1.set_title("Store-Night Density vs Break-Even Threshold", pad=10, color=NAVY)
-    ax1.legend(loc="upper right", fontsize=8, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
+    ax1.set_title("Store-Night Density: Current (4) vs Consolidated (2)", pad=10, color=NAVY)
+    ax1.legend(loc="upper right", fontsize=7.3, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
 
     ce_df = pd.DataFrame(ue["by_city_experiment"])
     ctrl_vals = [float(ce_df.loc[(ce_df["city"] == c) & (ce_df["experiment_group"] == "control"), "full_cm_per_order"].iloc[0]) for c in cities]
     fd_vals = [float(ce_df.loc[(ce_df["city"] == c) & (ce_df["experiment_group"] == "free_delivery"), "full_cm_per_order"].iloc[0]) for c in cities]
+    city_tot_map = {r["city"]: r["total_full_cm"] for r in ue["by_city"]}
     x = np.arange(len(cities))
     w = 0.36
     b_ctrl = ax2.bar(x - w / 2, ctrl_vals, width=w, color=TEAL, label="Control (₹25 fee)", zorder=3)
     b_fd = ax2.bar(x + w / 2, fd_vals, width=w, color=CORAL, label="Free Delivery (₹0 fee)", zorder=3)
     ax2.axhline(0, color="#334155", linewidth=1.0, zorder=2)
     for bar, v in zip(b_ctrl, ctrl_vals):
-        ax2.text(bar.get_x() + bar.get_width() / 2, v + (1.6 if v >= 0 else -1.8), f"{v:+.2f}", ha="center", va="bottom" if v >= 0 else "top", fontsize=7.8, fontweight="bold", color="#065F46" if v >= 0 else "#991B1B")
+        ax2.text(bar.get_x() + bar.get_width() / 2, v + (1.7 if v >= 0 else -1.8), f"₹{v:+.2f}", ha="center", va="bottom" if v >= 0 else "top", fontsize=7.5, fontweight="bold", color="#065F46" if v >= 0 else "#991B1B")
     for bar, v in zip(b_fd, fd_vals):
-        ax2.text(bar.get_x() + bar.get_width() / 2, v - 1.8, f"{v:+.2f}", ha="center", va="top", fontsize=7.8, fontweight="bold", color="#991B1B")
+        ax2.text(bar.get_x() + bar.get_width() / 2, v - 1.8, f"₹{v:+.2f}", ha="center", va="top", fontsize=7.5, fontweight="bold", color="#991B1B")
+    for i, c in enumerate(cities):
+        tot_k = city_tot_map[c] / 1000.0
+        ax2.text(i, 20.5, f"8-Wk Net:\n-₹{abs(tot_k):.0f}K" if tot_k < 0 else f"8-Wk Net:\n+₹{tot_k:.0f}K", ha="center", va="center", fontsize=6.9, color=SLATE, bbox={"boxstyle": "round,pad=0.22", "facecolor": LIGHT_BG, "edgecolor": GRID, "lw": 0.7})
     ax2.set_xticks(x)
-    ax2.set_xticklabels(cities)
-    ax2.set_ylim(-79, 25)
+    ax2.set_xticklabels(cities, fontsize=9)
+    ax2.set_ylim(-80, 30)
     ax2.set_ylabel("Night Full CM per Order (₹)", fontsize=9.5, color="#334155")
     ax2.set_title("Night Contribution Margin by City & Experiment Group", pad=10, color=NAVY)
-    ax2.legend(loc="lower left", fontsize=8, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
+    ax2.legend(loc="lower left", fontsize=7.8, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
 
-    fig.suptitle("City Viability: Bengaluru & Mumbai Clear ₹25-Fee Break-Even; Gurugram & Hyderabad Need Consolidation", fontsize=12.2, fontweight="bold", color=NAVY, y=0.98)
-    fig.text(0.5, 0.01, "Source: 16 night-enabled stores × 56 nights = 896 store-nights (0 zero-order nights, ₹2,060,800 fixed cost). Gurugram/Hyderabad consolidation (4→2 stores) doubles density above 45 ord/store-night.", ha="center", fontsize=7.8, color=SLATE)
-    fig.tight_layout(rect=[0, 0.035, 1, 0.93])
+    fig.suptitle("City Viability: Bengaluru & Mumbai Clear ₹25-Fee Break-Even; Gurugram & Hyderabad Need 4→2 Consolidation", fontsize=12.0, fontweight="bold", color=NAVY, y=0.98)
+    fig.text(0.5, 0.012, "Source: 16 night-enabled stores × 56 nights = 896 store-nights (0 zero-order nights, ₹2,060,800 fixed cost). Steady-state 4→2 consolidation lifts Gurugram/Hyderabad density to 44.2–46.5 ord/store-night.", ha="center", fontsize=7.6, color=SLATE)
+    fig.tight_layout(rect=[0, 0.038, 1, 0.93])
     p2 = CHARTS_DIR / "02_city_breakeven.png"
     fig.savefig(p2, dpi=300)
     plt.close(fig)
     saved.append(p2)
 
-    # 3. Weekly Novelty Decay (Wk 9-16)
+    # 3. Two-panel Weekly Novelty Decay (Lift % w/ 95% CI + Raw Orders/User Convergence)
     wk_df = pd.DataFrame(exp["weekly_novelty_decay"])
-    fig, ax = plt.subplots(figsize=(10.8, 4.7))
-    _style_ax(ax)
+    fig, (ax_top, ax_bot) = plt.subplots(2, 1, figsize=(11.2, 6.2), sharex=True, gridspec_kw={"height_ratios": [1.35, 1.0]})
+    _style_ax(ax_top)
+    _style_ax(ax_bot)
     xw = wk_df["week_num"].to_numpy()
     y_lift = wk_df["pct_lift"].to_numpy()
     y_lo = wk_df["lift_ci_low"].to_numpy()
     y_hi = wk_df["lift_ci_high"].to_numpy()
 
-    ax.fill_between(xw, y_lo, y_hi, color=CORAL, alpha=0.14, zorder=2, label="95% Confidence Interval")
-    ax.plot(xw, y_lift, color=NAVY, linewidth=2.2, zorder=3, label="Observed Lift (Free Delivery vs Control)")
+    ax_top.fill_between(xw, y_lo, y_hi, color=CORAL, alpha=0.14, zorder=2, label="95% Confidence Interval")
+    ax_top.plot(xw, y_lift, color=NAVY, linewidth=2.3, zorder=3, label="Observed Lift (Free Delivery vs Control)")
     sig_mask = wk_df["significant"].to_numpy()
-    ax.scatter(xw[sig_mask], y_lift[sig_mask], color=CORAL, s=68, edgecolor="white", linewidth=1.2, zorder=4, label="Statistically significant (p < 0.05)")
-    ax.scatter(xw[~sig_mask], y_lift[~sig_mask], color=SLATE, s=72, edgecolor="white", linewidth=1.2, zorder=4, label="Not significant (p ≥ 0.05)")
-    ax.axhline(0, color="#334155", linewidth=1.1, linestyle="--", zorder=2)
+    ax_top.scatter(xw[sig_mask], y_lift[sig_mask], color=CORAL, s=68, edgecolor="white", linewidth=1.2, zorder=4, label="Significant (p < 0.05)")
+    ax_top.scatter(xw[~sig_mask], y_lift[~sig_mask], color="white", s=74, edgecolor=SLATE, linewidth=2.0, zorder=4, label="Not significant (p ≥ 0.05)")
+    ax_top.axhline(0, color="#334155", linewidth=1.1, linestyle="--", zorder=2)
 
     for _, row in wk_df.iterrows():
-        offset = 3.1 if row["week_num"] not in (13, 15, 16) else (3.0 if row["week_num"] == 15 else 3.2)
         p_txt = f"p={row['p_value']:.3f}" if row["p_value"] >= 0.001 else f"p={row['p_value']:.1e}"
-        ax.text(row["week_num"], row["lift_ci_high"] + offset, f"{row['pct_lift']:+.2f}%\n({p_txt})", ha="center", va="bottom", fontsize=7.5, color=NAVY if row["significant"] else SLATE, fontweight="bold")
+        ax_top.text(row["week_num"], row["lift_ci_high"] + 2.4, f"{row['pct_lift']:+.2f}%\n({p_txt})", ha="center", va="bottom", fontsize=7.3, color=NAVY if row["significant"] else SLATE, fontweight="bold")
 
     be_lift = ue["breakeven"]["breakeven_lift_pct"]
-    ax.text(
-        0.985, 0.93,
-        f"Break-even lift required\nfor ₹0 fee: +{be_lift:.1f}%\n(4.5× overall +{ue['breakeven']['actual_lift_pct']:.2f}% lift)",
-        transform=ax.transAxes,
+    ax_top.text(
+        0.985, 0.92,
+        f"Break-even lift required\nfor ₹0 fee: +{be_lift:.1f}%\n({ue['breakeven']['lift_multiple_needed']:.1f}× overall +{ue['breakeven']['actual_lift_pct']:.2f}% lift)",
+        transform=ax_top.transAxes,
         ha="right",
         va="top",
-        fontsize=8.3,
+        fontsize=8.0,
         color="#92400E",
-        bbox={"boxstyle": "round,pad=0.45", "facecolor": "#FEF3C7", "edgecolor": AMBER, "linewidth": 1.0},
+        bbox={"boxstyle": "round,pad=0.4", "facecolor": "#FEF3C7", "edgecolor": AMBER, "linewidth": 1.0},
     )
-    ax.set_xticks(xw)
-    ax.set_xticklabels([f"Wk {int(w)}\n(Exp Wk {int(w)-8})" for w in xw], fontsize=8.8)
-    ax.set_ylim(-14, 58)
-    ax.yaxis.set_major_formatter(mticker.FormatStrFormatter("%+.0f%%"))
-    ax.set_ylabel("Night Orders / Assigned User Lift (%)", fontsize=9.5, color="#334155")
-    ax.set_title("Novelty Decay: Free Delivery Lift Evaporated from +36.57% (Wk 9) to -0.03% (Wk 16)", fontsize=12.2, color=NAVY, pad=10)
-    ax.legend(loc="lower left", fontsize=8, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID, ncol=2)
-    fig.text(0.5, 0.01, "Source: Welch two-sample t-tests on assigned-user weekly night orders (n = 21,098 Free Delivery vs 20,902 Control). Wk 15 (p=0.062) and Wk 16 (p=0.994) are indistinguishable from zero.", ha="center", fontsize=7.8, color=SLATE)
-    fig.tight_layout(rect=[0, 0.035, 1, 0.98])
+    ax_top.set_ylim(-14, 59)
+    ax_top.yaxis.set_major_formatter(mticker.FormatStrFormatter("%+.0f%%"))
+    ax_top.set_ylabel("Lift vs Control (%)", fontsize=9.2, color="#334155")
+    ax_top.set_title("Novelty Decay: Free Delivery Lift Evaporated from +36.57% (Wk 9) to -0.03% (Wk 16)", fontsize=12.0, color=NAVY, pad=9)
+    ax_top.legend(loc="lower left", fontsize=7.8, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID, ncol=2)
+
+    # Bottom panel: underlying raw orders/assigned user convergence
+    ax_bot.plot(xw, wk_df["rate_fd"], marker="o", markersize=6, linewidth=2.2, color=CORAL, label="Free Delivery (n = 21,098)", zorder=4)
+    ax_bot.plot(xw, wk_df["rate_ctrl"], marker="s", markersize=5.8, linewidth=2.2, color=TEAL, label="Control ₹25 Fee (n = 20,902)", zorder=4)
+    for _, row in wk_df.iterrows():
+        ax_bot.text(row["week_num"], row["rate_fd"] + 0.0022, f"{row['rate_fd']:.4f}", ha="center", va="bottom", fontsize=6.7, color=CORAL, fontweight="bold")
+        ax_bot.text(row["week_num"], row["rate_ctrl"] - 0.0025, f"{row['rate_ctrl']:.4f}", ha="center", va="top", fontsize=6.7, color=TEAL, fontweight="bold")
+    ax_bot.set_ylim(0.068, 0.119)
+    ax_bot.set_ylabel("Night Orders /\nAssigned User", fontsize=9.0, color="#334155")
+    ax_bot.set_title("Underlying Arm Rates: Control Held Flat (~0.081/wk) While Free Delivery Converged to Zero Lift", fontsize=9.6, color=SLATE, pad=6)
+    ax_bot.set_xticks(xw)
+    ax_bot.set_xticklabels([f"Wk {int(w)}\n(Exp Wk {int(w)-8})" for w in xw], fontsize=8.8)
+    ax_bot.legend(loc="upper right", fontsize=7.8, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID, ncol=2)
+
+    fig.text(0.5, 0.01, "Source: Welch two-sample t-tests on assigned-user weekly night orders (n = 42,000). Bottom panel verifies exact convergence: Wk 16 Free Delivery 0.0842 vs Control 0.0843 (-0.03%, p=0.994).", ha="center", fontsize=7.6, color=SLATE)
+    fig.tight_layout(rect=[0, 0.032, 1, 0.99])
     p3 = CHARTS_DIR / "03_novelty_decay.png"
     fig.savefig(p3, dpi=300)
     plt.close(fig)
     saved.append(p3)
 
-    # 4. Dual-panel Bonus #1 (DiD) + Bonus #2 (4-Week Night Demand Forecast)
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 4.9), gridspec_kw={"width_ratios": [0.95, 1.2]})
+    # 4. Dual-panel Bonus #1 (DiD with REAL 95% CIs!) + Bonus #2 (4-Week Forecast + full labels)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.5, 5.1), gridspec_kw={"width_ratios": [0.98, 1.25]})
     _style_ax(ax1)
     _style_ax(ax2)
 
-    # Left: DiD parallel slopes
-    xp = [0, 1]
-    nb_vals = [b1["did_pre_day_orders"]["mean_fd"], b1["did_post_day_orders"]["mean_fd"]]
-    do_vals = [b1["did_pre_day_orders"]["mean_ctrl"], b1["did_post_day_orders"]["mean_ctrl"]]
-    ax1.plot(xp, nb_vals, marker="o", markersize=8, linewidth=2.4, color=CORAL, label=f"Night Buyers (n={b1['n_night_buyers']:,})", zorder=4)
-    ax1.plot(xp, do_vals, marker="s", markersize=7.5, linewidth=2.4, color=NAVY, label=f"Day-Only Users (n={b1['n_non_night_users']:,})", zorder=4)
-    ax1.text(0 - 0.04, nb_vals[0] + 0.008, f"{nb_vals[0]:.4f}", ha="right", fontsize=8.5, fontweight="bold", color=CORAL)
-    ax1.text(1 + 0.04, nb_vals[1] + 0.008, f"{nb_vals[1]:.4f}", ha="left", fontsize=8.5, fontweight="bold", color=CORAL)
-    ax1.text(0 - 0.04, do_vals[0] - 0.012, f"{do_vals[0]:.4f}", ha="right", fontsize=8.5, fontweight="bold", color=NAVY)
-    ax1.text(1 + 0.04, do_vals[1] - 0.012, f"{do_vals[1]:.4f}", ha="left", fontsize=8.5, fontweight="bold", color=NAVY)
+    xp = np.array([0, 1], dtype=float)
+    gm_ci = b1["group_means_ci"]
+    nb_m = [gm_ci["nb_pre"]["mean"], gm_ci["nb_post"]["mean"]]
+    nb_err = [1.96 * gm_ci["nb_pre"]["se"], 1.96 * gm_ci["nb_post"]["se"]]
+    do_m = [gm_ci["do_pre"]["mean"], gm_ci["do_post"]["mean"]]
+    do_err = [1.96 * gm_ci["do_pre"]["se"], 1.96 * gm_ci["do_post"]["se"]]
+
+    ax1.errorbar(xp - 0.03, nb_m, yerr=nb_err, marker="o", markersize=8, linewidth=2.3, capsize=5, elinewidth=1.5, color=CORAL, label=f"Night Buyers (n={b1['n_night_buyers']:,})", zorder=4)
+    ax1.errorbar(xp + 0.03, do_m, yerr=do_err, marker="s", markersize=7.5, linewidth=2.3, capsize=5, elinewidth=1.5, color=NAVY, label=f"Day-Only Users (n={b1['n_non_night_users']:,})", zorder=4)
+    ax1.text(-0.07, nb_m[0], f"{nb_m[0]:.4f}", ha="right", va="center", fontsize=8.0, fontweight="bold", color=CORAL)
+    ax1.text(1.07, nb_m[1] + 0.012, f"{nb_m[1]:.4f}", ha="left", va="center", fontsize=8.0, fontweight="bold", color=CORAL)
+    ax1.text(-0.07, do_m[0] - 0.008, f"{do_m[0]:.4f}", ha="right", va="center", fontsize=8.0, fontweight="bold", color=NAVY)
+    ax1.text(1.07, do_m[1] - 0.014, f"{do_m[1]:.4f}", ha="left", va="center", fontsize=8.0, fontweight="bold", color=NAVY)
 
     did = b1["did_post_minus_pre"]
     ax1.text(
-        0.5, 0.14,
-        f"DiD (Post − Pre): {did['diff']:+.4f} day orders/user\n95% CI [{did['ci_low']:+.4f}, {did['ci_high']:+.4f}], p = {did['p_value']:.3f}\nITT (FD − Ctrl): {b1['itt_day_orders']['diff']:+.4f} (p = {b1['itt_day_orders']['p_value']:.3f})\nVerdict: No daytime habit spillover",
+        0.5, 0.13,
+        f"DiD (Post − Pre): {did['diff']:+.4f} day orders/user\n95% CI [{did['ci_low']:+.4f}, {did['ci_high']:+.4f}], p = {did['p_value']:.3f}\nITT (FD − Ctrl): {b1['itt_day_orders']['diff']:+.4f} (p = {b1['itt_day_orders']['p_value']:.3f})\nVerdict: Overlapping 95% CIs → zero halo",
         transform=ax1.transAxes,
         ha="center",
         va="center",
-        fontsize=8,
+        fontsize=7.6,
         color=NAVY,
-        bbox={"boxstyle": "round,pad=0.45", "facecolor": LIGHT_BG, "edgecolor": "#CBD5E1", "linewidth": 1.0},
+        bbox={"boxstyle": "round,pad=0.4", "facecolor": LIGHT_BG, "edgecolor": "#CBD5E1", "linewidth": 1.0},
     )
     ax1.set_xticks(xp)
     ax1.set_xticklabels(["Pre-Launch\n(Wk 1–8)", "Post-Launch\n(Wk 9–16)"], fontsize=9.2)
-    ax1.set_xlim(-0.32, 1.32)
-    ax1.set_ylim(3.30, 3.50)
-    ax1.set_ylabel("Day Orders per Customer", fontsize=9.5, color="#334155")
-    ax1.set_title("Bonus #1: Daytime Spillover DiD Test", pad=10, color=NAVY)
-    ax1.legend(loc="upper right", fontsize=8, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
+    ax1.set_xlim(-0.36, 1.38)
+    ax1.set_ylim(3.26, 3.57)
+    ax1.set_ylabel("Day Orders per Customer (±95% CI)", fontsize=9.3, color="#334155")
+    ax1.set_title("Bonus #1: Daytime Spillover DiD (with 95% Error Bars)", pad=10, color=NAVY)
+    ax1.legend(loc="upper right", fontsize=7.8, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
 
-    # Right: 4-week forecast
     act_df = pd.DataFrame(b2["actual_weekly_wk9_16"])
     fx_weeks = np.array([17, 18, 19, 20])
     fx_mean = np.full(4, b2["weekly_forecast"])
@@ -818,34 +883,35 @@ def generate_charts(metrics: dict[str, Any]) -> list[Path]:
     fx_hi = np.full(4, b2["weekly_pi95_high"])
     scen_val = b2["post_subsidy_scenario"]["ss_control_scaled_weekly"]
 
+    ax2.axvspan(10.5, 16.5, color="#F1F5F9", alpha=0.85, zorder=1, label="Steady-state baseline (Wk 11–16)")
     ax2.plot(act_df["week_num"], act_df["orders"], marker="o", markersize=6.5, linewidth=2.3, color=NAVY, label="Actual Night Orders (Wk 9–16)", zorder=4)
     ax2.plot(
         np.concatenate([[16], fx_weeks]),
         np.concatenate([[act_df.iloc[-1]["orders"]], fx_mean]),
         marker="s", markersize=6, linewidth=2.1, linestyle="--", color=TEAL,
-        label=f"Steady-State Forecast: {b2['weekly_forecast']:,.1f}/wk", zorder=4,
+        label=f"Forecast: {b2['weekly_forecast']:,.1f}/wk", zorder=4,
     )
     ax2.fill_between(fx_weeks, fx_lo, fx_hi, color=TEAL, alpha=0.18, zorder=2, label=f"95% PI [{b2['weekly_pi95_low']:,.0f}, {b2['weekly_pi95_high']:,.0f}]")
-    ax2.plot(fx_weeks, np.full(4, scen_val), linestyle=":", linewidth=1.9, color=AMBER, label=f"Conservative Post-Subsidy Scenario ({scen_val:,.0f}/wk)", zorder=3)
-    ax2.axvline(10.5, color="#94A3B8", linestyle="-.", linewidth=1.0, zorder=1)
-    ax2.text(10.65, 4050, "Steady-state baseline\n(Wk 11–16 DOW)", fontsize=7.3, color=SLATE, va="top")
-    ax2.axvline(16.5, color="#94A3B8", linestyle="-.", linewidth=1.0, zorder=1)
+    ax2.plot(fx_weeks, np.full(4, scen_val), linestyle=":", linewidth=2.0, color=AMBER, label=f"Conservative Post-Subsidy ({scen_val:,.0f}/wk)", zorder=3)
+    ax2.axvline(16.5, color="#64748B", linestyle="-.", linewidth=1.0, zorder=2)
+
     for _, row in act_df.iterrows():
-        if row["week_num"] in (9, 11, 16):
-            ax2.text(row["week_num"], row["orders"] + 38, f"{int(row['orders']):,}", ha="center", fontsize=7.5, fontweight="bold", color=NAVY)
-    ax2.text(18.5, b2["weekly_pi95_high"] + 42, f"4-wk total:\n{b2['four_week_total']:,.1f} orders", ha="center", fontsize=7.8, fontweight="bold", color=TEAL)
+        dy = 34 if row["week_num"] not in (10, 12, 13, 16) else -44
+        va = "bottom" if dy > 0 else "top"
+        ax2.text(row["week_num"], row["orders"] + dy, f"{int(row['orders']):,}", ha="center", va=va, fontsize=6.9, fontweight="bold", color=NAVY)
+    ax2.text(18.5, b2["weekly_pi95_high"] + 34, f"4-wk total: {b2['four_week_total']:,.1f}\n95% PI [{b2['four_week_pi95_low']:,.0f}, {b2['four_week_pi95_high']:,.0f}]", ha="center", fontsize=7.6, fontweight="bold", color=TEAL)
 
     ax2.set_xticks(list(range(9, 21)))
     ax2.set_xticklabels([f"W{w}" for w in range(9, 21)], fontsize=8.5)
-    ax2.set_ylim(3150, 4120)
+    ax2.set_ylim(3180, 4120)
     ax2.yaxis.set_major_formatter(mticker.StrMethodFormatter("{x:,.0f}"))
-    ax2.set_ylabel("Night Orders per Week", fontsize=9.5, color="#334155")
+    ax2.set_ylabel("Night Orders per Week", fontsize=9.3, color="#334155")
     ax2.set_title("Bonus #2: 4-Week Night Demand Forecast (Wk 17–20)", pad=10, color=NAVY)
-    ax2.legend(loc="lower left", fontsize=7.5, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
+    ax2.legend(loc="lower left", fontsize=7.2, frameon=True, facecolor=LIGHT_BG, edgecolor=GRID)
 
-    fig.suptitle("Habit Test & Demand Outlook: No Daytime Halo; Night Demand Stabilizes at ~3,605 Orders/Week", fontsize=12.0, fontweight="bold", color=NAVY, y=0.98)
-    fig.text(0.5, 0.01, "Source: Cleaned 16-week orders (n = 316,981; 42,000 assigned users). Forecast uses Wk 11–16 day-of-week averages; 95% PI = ŷ ± 1.96·√ΣVar(DOW). Conservative scenario scales Control Wk 11–16 rate to all users.", ha="center", fontsize=7.6, color=SLATE)
-    fig.tight_layout(rect=[0, 0.035, 1, 0.93])
+    fig.suptitle("Habit Test & Demand Outlook: Overlapping 95% CIs Confirm Zero Daytime Halo; Demand Holds at ~3,605/wk", fontsize=11.9, fontweight="bold", color=NAVY, y=0.98)
+    fig.text(0.5, 0.012, "Source: Cleaned 16-week orders (n = 316,981; 42,000 assigned users). DiD error bars are group-level ±1.96·SE. Forecast uses Wk 11–16 DOW averages; 95% PI = ŷ ± 1.96·√ΣVar(DOW).", ha="center", fontsize=7.6, color=SLATE)
+    fig.tight_layout(rect=[0, 0.038, 1, 0.93])
     p4 = CHARTS_DIR / "04_bonus_did_forecast.png"
     fig.savefig(p4, dpi=300)
     plt.close(fig)
